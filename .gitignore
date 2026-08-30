@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.local
+
+# Build output
+dist/
+
+# Generated Expo projects and runtime output
+output/*
+!output/.gitkeep
+
+# Browser capture artifacts (screenshots, DOM snapshots, etc.)
+artifacts/*
+!artifacts/.gitkeep
+
+# Playwright
+playwright-report/
+test-results/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
