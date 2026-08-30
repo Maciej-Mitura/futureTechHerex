@@ -11,6 +11,9 @@ export interface PageMetadata {
   viewport: { width: number; height: number };
   visibleText: string;
   structureElementCount: number;
+  interactionCount: number;
+  interactionHintCount: number;
+  carouselCount: number;
 }
 
 export async function saveArtifacts(
@@ -28,6 +31,9 @@ export async function saveArtifacts(
     viewport: inspection.viewport,
     visibleText: inspection.visibleText,
     structureElementCount: inspection.structure.elementCount,
+    interactionCount: inspection.structure.interactionCount,
+    interactionHintCount: inspection.structure.interactionHintCount,
+    carouselCount: inspection.structure.carouselCount,
   };
 
   await fs.writeFile(path.join(artifactsDir, "page.html"), inspection.html, "utf-8");

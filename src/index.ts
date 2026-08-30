@@ -88,6 +88,11 @@ async function main(): Promise<void> {
     console.log(`  Title:              ${inspection.title}`);
     console.log(`  Final URL:          ${inspection.finalUrl}`);
     console.log(`  Structure elements: ${inspection.structure.elementCount}`);
+    console.log(`  Interaction hints:  ${inspection.structure.interactionHintCount}`);
+    console.log(`  Link interactions: ${inspection.structure.interactionCount}`);
+    if (inspection.structure.carouselCount > 0) {
+      console.log(`  Carousels:          ${inspection.structure.carouselCount}`);
+    }
   } catch (error) {
     console.error(
       `Failed to save artifacts: ${error instanceof Error ? error.message : error}`,

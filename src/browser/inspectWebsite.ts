@@ -55,11 +55,31 @@ async function captureScreenshot(page: Page): Promise<Buffer> {
   return screenshot;
 }
 
+async function closeBrowserResource(
+  label: string,
+  close: () => Promise<void>,
+  primaryError: Error | undefined,
+): Promise<void> {
+  try {
+    await close();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+
+    if (primaryError) {
+      console.error(`Warning: failed to close ${label} after inspection error: ${message}`);
+      return;
+    }
+
+    throw new Error(`Failed to close ${label}: ${message}`);
+  }
+}
+
 export async function inspectWebsite(
   requestedUrl: string,
   options: InspectWebsiteOptions = {},
 ): Promise<WebsiteInspectionResult> {
   let browser: Browser | undefined;
+  let primaryError: Error | undefined;
 
   try {
     browser = await chromium.launch({ headless: true });
@@ -104,13 +124,19 @@ export async function inspectWebsite(
         structure,
       };
     } catch (error) {
-      throw mapPlaywrightError(error, requestedUrl);
+      primaryError = mapPlaywrightError(error, requestedUrl);
+      throw primaryError;
     } finally {
-      await page.close();
+      await closeBrowserResource("page", () => page.close(), primaryError);
     }
+  } catch (error) {
+    if (!primaryError) {
+      primaryError = error instanceof Error ? error : new Error(String(error));
+    }
+    throw primaryError;
   } finally {
     if (browser) {
-      await browser.close();
+      await closeBrowserResource("browser", () => browser!.close(), primaryError);
     }
   }
 }

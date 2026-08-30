@@ -57,6 +57,10 @@ export function extractStructureInBrowser(config) {
     "option",
   ]);
 
+  const ANCHOR_WRAPPER_CHILD_TAGS = new Set(["button", "div", "span"]);
+  const ALLOWED_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
+  const INTERACTIVE_TAGS = new Set(["button", "a", "input", "select", "textarea"]);
+
   const LAYOUT_CONTAINER_TAGS = new Set([
     "div",
     "section",
@@ -90,7 +94,449 @@ export function extractStructureInBrowser(config) {
     "article",
     "li",
     "div",
+    '[role="button"]',
+    '[role="tab"]',
+    '[tabindex]:not([tabindex="-1"])',
   ].join(",");
+
+  const groupIdByContainer = new WeakMap();
+  const containerByGroupId = new Map();
+  let carouselCounter = 0;
+  let tabCounter = 0;
+  let accordionCounter = 0;
+  let menuCounter = 0;
+  let modalCounter = 0;
+
+  function resolveAbsoluteUrl(rawHref, baseUrl) {
+    if (!rawHref) {
+      return null;
+    }
+
+    const trimmed = rawHref.trim();
+    if (trimmed.length === 0 || trimmed.startsWith("#")) {
+      return null;
+    }
+
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.startsWith("javascript:") ||
+      lower.startsWith("data:") ||
+      lower.startsWith("vbscript:")
+    ) {
+      return null;
+    }
+
+    try {
+      const resolved = new URL(trimmed, baseUrl);
+      if (!ALLOWED_LINK_PROTOCOLS.has(resolved.protocol)) {
+        return null;
+      }
+      return resolved.href;
+    } catch {
+      return null;
+    }
+  }
+
+  function getAnchorElement(el) {
+    if (el.tagName.toLowerCase() === "a" && el.hasAttribute("href")) {
+      return el;
+    }
+
+    return el.closest("a[href]");
+  }
+
+  function getInteractionDestination(el, baseUrl) {
+    const anchor = getAnchorElement(el);
+    if (!anchor) {
+      return null;
+    }
+
+    return resolveAbsoluteUrl(anchor.getAttribute("href"), baseUrl);
+  }
+
+  function isAnchorWrapperOnly(anchorEl) {
+    const children = Array.from(anchorEl.children).filter(function (child) {
+      const tag = child.tagName.toLowerCase();
+      return !SKIP_TAGS.has(tag);
+    });
+
+    if (children.length !== 1) {
+      return false;
+    }
+
+    return ANCHOR_WRAPPER_CHILD_TAGS.has(children[0].tagName.toLowerCase());
+  }
+
+  function isInsideAnchorWrapper(el) {
+    const anchor = el.closest("a[href]");
+    if (!anchor || anchor === el) {
+      return false;
+    }
+
+    return isAnchorWrapperOnly(anchor);
+  }
+
+  function normalizeText(value) {
+    return (value ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+
+  function getAccessibleName(el) {
+    return normalizeText(
+      el.getAttribute("aria-label") ||
+        el.getAttribute("title") ||
+        el.getAttribute("aria-labelledby") ||
+        el.textContent?.slice(0, 120) ||
+        "",
+    );
+  }
+
+  function isInteractiveCandidate(el, tag, role) {
+    if (INTERACTIVE_TAGS.has(tag)) {
+      return true;
+    }
+
+    if (role === "button" || role === "tab" || role === "menuitem") {
+      return true;
+    }
+
+    const tabindex = el.getAttribute("tabindex");
+    return tabindex !== null && tabindex !== "-1";
+  }
+
+  function classifyInteractionHint(el, tag, role, href) {
+    if (href) {
+      return "navigation-link";
+    }
+
+    const name = getAccessibleName(el);
+    const ariaExpanded = el.getAttribute("aria-expanded");
+    const ariaControls = el.getAttribute("aria-controls");
+    const ariaSelected = el.getAttribute("aria-selected");
+    const ariaHaspopup = el.getAttribute("aria-haspopup");
+    const dataState = el.getAttribute("data-state");
+
+    if (role === "tab" || ariaSelected !== null) {
+      return "tab";
+    }
+
+    if (
+      /next|forward|arrow\s*right|slide\s*next|go\s*forward/.test(name) ||
+      el.getAttribute("data-action") === "next"
+    ) {
+      if (!/next\s*page|page\s*next|go\s*to\s*next\s*page/.test(name)) {
+        return "carousel-next";
+      }
+    }
+
+    if (
+      /prev|previous|back|arrow\s*left|slide\s*prev|go\s*back/.test(name) ||
+      el.getAttribute("data-action") === "prev"
+    ) {
+      if (!/previous\s*page|page\s*prev/.test(name)) {
+        return "carousel-previous";
+      }
+    }
+
+    if (/dot|pagination|indicator|bullet|slide\s*\d/.test(name)) {
+      return "carousel-dot";
+    }
+
+    if (/close|dismiss|cancel|hide|understand|got it|ok/.test(name) && (tag === "button" || role === "button")) {
+      if (el.closest('[role="dialog"], [class*="modal"], [class*="overlay"], [class*="popup"]')) {
+        return "modal-close";
+      }
+      return "modal-close";
+    }
+
+    if (/open|show|launch|view/.test(name) && (ariaHaspopup || dataState === "closed")) {
+      return "modal-open";
+    }
+
+    if (
+      /menu|hamburger|navigation toggle|toggle menu|open menu/.test(name) ||
+      (ariaExpanded !== null && ariaControls && /menu|nav|drawer|sidebar/.test(name))
+    ) {
+      return "menu-toggle";
+    }
+
+    if (
+      /accordion|collapse|expand|show more|read more|toggle section/.test(name) ||
+      (ariaExpanded !== null && ariaControls && tag !== "a")
+    ) {
+      return "accordion-toggle";
+    }
+
+    if (tag === "button" || role === "button" || (tag === "input" && el.type === "button")) {
+      return "unknown-button";
+    }
+
+    return null;
+  }
+
+  function isLikelyCarouselContainer(el) {
+    const classId = `${el.className || ""} ${el.id || ""}`.toLowerCase();
+    if (/carousel|slider|swiper|gallery|slideshow|splide|glide/.test(classId)) {
+      return true;
+    }
+
+    const roleDesc = (el.getAttribute("aria-roledescription") || "").toLowerCase();
+    if (roleDesc.includes("carousel") || roleDesc.includes("slide")) {
+      return true;
+    }
+
+    return el.hasAttribute("data-carousel") || el.hasAttribute("data-slider");
+  }
+
+  function isLikelyTabContainer(el) {
+    const classId = `${el.className || ""} ${el.id || ""}`.toLowerCase();
+    return (
+      el.getAttribute("role") === "tablist" ||
+      /tablist|tabs|tab-group/.test(classId) ||
+      el.querySelector('[role="tab"]') !== null
+    );
+  }
+
+  function isLikelyAccordionContainer(el) {
+    const classId = `${el.className || ""} ${el.id || ""}`.toLowerCase();
+    return /accordion|collapsible|expandable/.test(classId);
+  }
+
+  function isLikelyMenuContainer(el) {
+    const classId = `${el.className || ""} ${el.id || ""}`.toLowerCase();
+    return (
+      el.getAttribute("role") === "menu" ||
+      el.getAttribute("role") === "navigation" ||
+      /mobile-menu|nav-menu|hamburger|drawer/.test(classId)
+    );
+  }
+
+  function isLikelyModalContainer(el) {
+    const classId = `${el.className || ""} ${el.id || ""}`.toLowerCase();
+    const role = el.getAttribute("role");
+    return role === "dialog" || role === "alertdialog" || /modal|lightbox|popup|overlay/.test(classId);
+  }
+
+  function getOrCreateGroupId(container, type) {
+    if (!container) {
+      return null;
+    }
+
+    if (groupIdByContainer.has(container)) {
+      return groupIdByContainer.get(container);
+    }
+
+    let id;
+    if (type === "carousel") {
+      carouselCounter += 1;
+      id = `carousel-${carouselCounter}`;
+    } else if (type === "tabs") {
+      tabCounter += 1;
+      id = `tab-group-${tabCounter}`;
+    } else if (type === "accordion") {
+      accordionCounter += 1;
+      id = `accordion-${accordionCounter}`;
+    } else if (type === "menu") {
+      menuCounter += 1;
+      id = `menu-${menuCounter}`;
+    } else {
+      modalCounter += 1;
+      id = `modal-${modalCounter}`;
+    }
+
+    groupIdByContainer.set(container, id);
+    containerByGroupId.set(id, container);
+    return id;
+  }
+
+  function findInteractionContainer(el, hint) {
+    if (!hint) {
+      return null;
+    }
+
+    if (hint.startsWith("carousel-")) {
+      return (
+        el.closest(
+          '[class*="carousel"], [class*="slider"], [class*="swiper"], [class*="gallery"], [data-carousel], [data-slider], [role="region"]',
+        ) || el.parentElement
+      );
+    }
+
+    if (hint === "tab") {
+      return el.closest('[role="tablist"], [class*="tab"]') || el.parentElement;
+    }
+
+    if (hint === "accordion-toggle") {
+      return (
+        el.closest('[class*="accordion"], [class*="collapsible"], section, article') ||
+        el.parentElement
+      );
+    }
+
+    if (hint === "menu-toggle") {
+      return el.closest("nav, header, [role='navigation'], [class*='menu']") || el.parentElement;
+    }
+
+    if (hint === "modal-open" || hint === "modal-close") {
+      return (
+        el.closest('[role="dialog"], [class*="modal"], [class*="overlay"], [class*="lightbox"]') ||
+        document.body
+      );
+    }
+
+    return null;
+  }
+
+  function resolveInteractionGroup(el, hint) {
+    if (!hint || hint === "navigation-link" || hint === "unknown-button") {
+      return null;
+    }
+
+    const container = findInteractionContainer(el, hint);
+    if (!container) {
+      return null;
+    }
+
+    if (hint.startsWith("carousel-") || isLikelyCarouselContainer(container)) {
+      return getOrCreateGroupId(container, "carousel");
+    }
+
+    if (hint === "tab" || isLikelyTabContainer(container)) {
+      return getOrCreateGroupId(container, "tabs");
+    }
+
+    if (hint === "accordion-toggle" || isLikelyAccordionContainer(container)) {
+      return getOrCreateGroupId(container, "accordion");
+    }
+
+    if (hint === "menu-toggle" || isLikelyMenuContainer(container)) {
+      return getOrCreateGroupId(container, "menu");
+    }
+
+    if (hint === "modal-open" || hint === "modal-close" || isLikelyModalContainer(container)) {
+      return getOrCreateGroupId(container, "modal");
+    }
+
+    return null;
+  }
+
+  function collectCarouselItems(container) {
+    const items = [];
+    const seen = new Set();
+    const images = container.querySelectorAll("img[src], img[data-src], source[srcset]");
+
+    for (const img of Array.from(images)) {
+      let src = img.currentSrc || img.src || img.getAttribute("data-src");
+      if (!src && img.tagName.toLowerCase() === "source") {
+        src = (img.getAttribute("srcset") || "").split(",")[0]?.trim().split(" ")[0] || null;
+      }
+
+      if (!src) {
+        continue;
+      }
+
+      const resolved = resolveAbsoluteUrl(src, url);
+      if (!resolved || seen.has(resolved)) {
+        continue;
+      }
+
+      seen.add(resolved);
+      items.push({
+        src: resolved,
+        alt: img.alt || img.getAttribute("aria-label") || null,
+      });
+    }
+
+    return items;
+  }
+
+  function buildInteractionGroups(elements) {
+    const groups = new Map();
+
+    for (const element of elements) {
+      if (!element.interactionGroup || !element.interactionHint) {
+        continue;
+      }
+
+      if (!groups.has(element.interactionGroup)) {
+        let type = "modal";
+        if (element.interactionGroup.startsWith("carousel-")) {
+          type = "carousel";
+        } else if (element.interactionGroup.startsWith("tab-group-")) {
+          type = "tabs";
+        } else if (element.interactionGroup.startsWith("accordion-")) {
+          type = "accordion";
+        } else if (element.interactionGroup.startsWith("menu-")) {
+          type = "menu";
+        }
+
+        groups.set(element.interactionGroup, {
+          id: element.interactionGroup,
+          type,
+          items: [],
+          controls: [],
+        });
+      }
+
+      const group = groups.get(element.interactionGroup);
+      group.controls.push({
+        interactionHint: element.interactionHint,
+        text: element.text,
+        ariaLabel: element.ariaLabel,
+        role: element.role,
+      });
+    }
+
+    for (const [groupId, container] of containerByGroupId.entries()) {
+      if (!groupId.startsWith("carousel-")) {
+        continue;
+      }
+
+      const items = collectCarouselItems(container);
+      if (items.length === 0) {
+        continue;
+      }
+
+      if (!groups.has(groupId)) {
+        groups.set(groupId, {
+          id: groupId,
+          type: "carousel",
+          items,
+          controls: [],
+        });
+      } else {
+        groups.get(groupId).items = items;
+      }
+    }
+
+    const carouselContainers = document.querySelectorAll(
+      '[class*="carousel"], [class*="slider"], [class*="swiper"], [class*="gallery"], [data-carousel], [data-slider]',
+    );
+
+    for (const container of Array.from(carouselContainers)) {
+      if (!isLikelyCarouselContainer(container)) {
+        continue;
+      }
+
+      const groupId = getOrCreateGroupId(container, "carousel");
+      const items = collectCarouselItems(container);
+      if (items.length === 0) {
+        continue;
+      }
+
+      if (!groups.has(groupId)) {
+        groups.set(groupId, {
+          id: groupId,
+          type: "carousel",
+          items,
+          controls: [],
+        });
+      } else if (!groups.get(groupId).items || groups.get(groupId).items.length === 0) {
+        groups.get(groupId).items = items;
+      }
+    }
+
+    return Array.from(groups.values());
+  }
 
   function truncate(text) {
     const trimmed = text.replace(/\s+/g, " ").trim();
@@ -250,6 +696,10 @@ export function extractStructureInBrowser(config) {
       return false;
     }
 
+    if (tag === "a" && isAnchorWrapperOnly(el)) {
+      return false;
+    }
+
     if (tag === "span") {
       return shouldIncludeSpan(el);
     }
@@ -258,7 +708,7 @@ export function extractStructureInBrowser(config) {
       return shouldIncludeDiv(el, rect);
     }
 
-    return ALWAYS_INCLUDE_TAGS.has(tag);
+    return ALWAYS_INCLUDE_TAGS.has(tag) || el.hasAttribute("role") || el.hasAttribute("tabindex");
   }
 
   function getElementText(el, tag) {
@@ -266,7 +716,14 @@ export function extractStructureInBrowser(config) {
       return null;
     }
 
-    // Layout containers: only direct text nodes, never aggregated descendant text.
+    const interactionDestination = getInteractionDestination(el, url);
+    if (interactionDestination && (isInsideAnchorWrapper(el) || tag === "button")) {
+      const linkText = (el.textContent ?? "").replace(/\s+/g, " ").trim();
+      if (linkText.length > 0) {
+        return truncate(linkText);
+      }
+    }
+
     if (LAYOUT_CONTAINER_TAGS.has(tag)) {
       const directText = getDirectText(el);
       if (directText.length === 0) {
@@ -306,6 +763,20 @@ export function extractStructureInBrowser(config) {
     return { name, checked, selected };
   }
 
+  function getCuratedDataState(el) {
+    const dataState = el.getAttribute("data-state");
+    if (!dataState) {
+      return null;
+    }
+
+    const normalized = dataState.toLowerCase();
+    if (["open", "closed", "active", "inactive", "expanded", "collapsed"].includes(normalized)) {
+      return dataState;
+    }
+
+    return null;
+  }
+
   const elements = [];
   const candidates = document.querySelectorAll(CANDIDATE_SELECTOR);
 
@@ -323,18 +794,34 @@ export function extractStructureInBrowser(config) {
     const role = el.getAttribute("role");
     const ariaLabel = el.getAttribute("aria-label");
     const formMeta = getFormControlMetadata(el, tag);
+    const href = getInteractionDestination(el, url);
+    const interactionHint = isInteractiveCandidate(el, tag, role)
+      ? classifyInteractionHint(el, tag, role, href)
+      : href
+        ? "navigation-link"
+        : null;
+    const interactionGroup = resolveInteractionGroup(el, interactionHint);
 
     elements.push({
       tag,
       text: getElementText(el, tag),
       role,
       ariaLabel,
-      href: tag === "a" ? el.href || null : null,
-      src: tag === "img" ? el.currentSrc || el.src || null : null,
+      title: el.getAttribute("title"),
+      href,
+      src: tag === "img" ? resolveAbsoluteUrl(el.currentSrc || el.src || el.getAttribute("data-src"), url) : null,
       alt: tag === "img" ? el.alt || null : null,
       type: tag === "input" ? el.type || "text" : tag === "button" ? "button" : null,
       placeholder: tag === "input" || tag === "textarea" ? el.placeholder || null : null,
       name: formMeta.name,
+      id: el.id || null,
+      ariaExpanded: el.getAttribute("aria-expanded"),
+      ariaControls: el.getAttribute("aria-controls"),
+      ariaSelected: el.getAttribute("aria-selected"),
+      ariaHaspopup: el.getAttribute("aria-haspopup"),
+      dataState: getCuratedDataState(el),
+      interactionHint,
+      interactionGroup,
       checked: formMeta.checked,
       selected: formMeta.selected,
       bounds: {
@@ -347,6 +834,20 @@ export function extractStructureInBrowser(config) {
     });
   }
 
+  const interactionGroups = buildInteractionGroups(elements);
+
+  const interactionCount = elements.filter(function (element) {
+    return element.href !== null;
+  }).length;
+
+  const interactionHintCount = elements.filter(function (element) {
+    return element.interactionHint !== null;
+  }).length;
+
+  const carouselCount = interactionGroups.filter(function (group) {
+    return group.type === "carousel";
+  }).length;
+
   return {
     url,
     viewport,
@@ -355,6 +856,10 @@ export function extractStructureInBrowser(config) {
       scrollHeight: document.documentElement.scrollHeight,
     },
     elementCount: elements.length,
+    interactionCount,
+    interactionHintCount,
+    carouselCount,
+    interactionGroups,
     elements,
   };
 }

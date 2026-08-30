@@ -6,6 +6,7 @@ import { validateGeneratedCode } from "../ai/validateGeneratedCode.js";
 export interface MaterializeOptions {
   siteKey: string;
   cwd?: string;
+  silent?: boolean;
 }
 
 export interface MaterializeResult {
@@ -30,6 +31,7 @@ export async function materializeExpoProject(
 ): Promise<MaterializeResult> {
   const cwd = options.cwd ?? process.cwd();
   const siteKey = options.siteKey.trim();
+  const log = options.silent ? () => {} : console.log.bind(console);
 
   if (!siteKey) {
     throw new Error("Site key is required.");
@@ -39,7 +41,7 @@ export async function materializeExpoProject(
   const templateDir = templateDirPath(cwd);
   const outputDir = outputDirPath(cwd, siteKey);
 
-  console.log("[1/3] Loading generated UI...");
+  log("[1/3] Loading generated UI...");
 
   if (!(await fs.pathExists(generatedPath))) {
     throw new Error(
@@ -59,7 +61,7 @@ export async function materializeExpoProject(
 
   validateGeneratedCode(generatedCode);
 
-  console.log("[2/3] Creating Expo project...");
+  log("[2/3] Creating Expo project...");
 
   if (!(await fs.pathExists(templateDir))) {
     throw new Error(`Expo template not found: ${templateDir}`);
@@ -70,7 +72,7 @@ export async function materializeExpoProject(
     filter: (src) => !src.includes(`${path.sep}node_modules${path.sep}`),
   });
 
-  console.log("[3/3] Writing generated screen...");
+  log("[3/3] Writing generated screen...");
 
   const screenPath = path.join(outputDir, "app", "index.tsx");
   await fs.ensureDir(path.dirname(screenPath));

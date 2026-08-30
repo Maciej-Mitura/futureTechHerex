@@ -11,7 +11,11 @@ import {
   requireGeminiApiKey,
 } from "./geminiClient.js";
 import type { GenerationRecord, GenerationUsage } from "./saveGeneration.js";
-import { validateGeneratedCode } from "./validateGeneratedCode.js";
+import { saveRejectedGeneration } from "./saveRejectedGeneration.js";
+import {
+  GeneratedCodeValidationError,
+  validateGeneratedCode,
+} from "./validateGeneratedCode.js";
 
 export interface GeminiGenerationResult {
   code: string;
@@ -52,6 +56,9 @@ function buildPrompt(metadata: PageMetadata, structure: PageStructure): string {
     description: metadata.description,
     viewport: metadata.viewport,
     structureElementCount: metadata.structureElementCount,
+    interactionCount: metadata.interactionCount,
+    interactionHintCount: metadata.interactionHintCount,
+    carouselCount: metadata.carouselCount,
   };
 
   return `You are the UI conversion component in an automated Web-to-Expo pipeline.
@@ -80,10 +87,43 @@ A screenshot of the rendered page is attached as an image. Use it as visual grou
 - Use a ScrollView when content extends vertically.
 - Use React Native StyleSheet styling.
 
+## Interaction preservation
+
+The captured structure includes interaction metadata on elements and in \`interactionGroups\`.
+
+### Declarative links
+
+Elements with a non-null \`href\` represent a source link or button associated with a safe destination URL.
+
+When an element has \`href\`:
+- Render it with Pressable, TouchableOpacity, or another appropriate React Native pressable control.
+- Attach an \`onPress\` handler that calls \`Linking.openURL(href)\`.
+- Use the exact \`href\` value from structure.json. Do not invent or modify URLs.
+
+Supported destination protocols: https, http, mailto, tel.
+
+### Local UI interactions (use React state)
+
+You may import \`useState\` from \`react\`.
+
+Use \`interactionHint\` and \`interactionGroup\` fields to recreate supported local interactions ONLY when the metadata supports them:
+
+- **carousel-next / carousel-previous / carousel-dot** with \`interactionGroup\`: maintain a current slide index in state. Use images from the matching \`interactionGroups\` carousel \`items\`. Next/previous buttons update the index (clamp or loop reasonably).
+- **tab** with \`interactionGroup\`: maintain active tab state and show the corresponding local content panel.
+- **accordion-toggle** with \`interactionGroup\`: maintain expanded/collapsed state for the section.
+- **modal-open / modal-close**: maintain visible/hidden modal state locally.
+- **menu-toggle** with \`interactionGroup\`: maintain open/closed mobile menu visibility.
+
+When \`interactionHint\` is \`unknown-button\` or interaction purpose is unclear:
+- Preserve visual appearance only.
+- Do NOT invent arbitrary behaviour.
+
+Do not reproduce JavaScript event handlers, onclick attributes, backend logic, or form submissions.
+
 ## Allowed imports (ONLY these)
 
-- react
-- react-native
+- react (including useState)
+- react-native (including Linking from react-native)
 
 ## Forbidden
 
@@ -94,8 +134,6 @@ A screenshot of the rendered page is attached as an image. Use it as visual grou
 - third-party npm packages
 - navigation libraries
 - backend/API logic
-
-Buttons and links do not need real navigation yet. This is visual UI reconstruction only.
 
 Images may use React Native Image with publicly accessible remote image URLs from the captured structure data when appropriate.
 
@@ -262,7 +300,25 @@ export async function generateReactNativeUI(artifactsDir: string): Promise<Gener
   }
 
   const generation = parseStructuredResponse(rawText);
-  validateGeneratedCode(generation.code);
+  const usage = extractUsage(response.usageMetadata);
+
+  try {
+    validateGeneratedCode(generation.code);
+  } catch (error) {
+    if (error instanceof GeneratedCodeValidationError) {
+      await saveRejectedGeneration(artifactsDir, generation.code, {
+        provider: "Google Gemini",
+        model,
+        sourceUrl: metadata.finalUrl,
+        validationError: error.message,
+        generatedAt: new Date().toISOString(),
+        durationMs,
+        usage,
+      });
+    }
+
+    throw error;
+  }
 
   const record: GenerationRecord = {
     provider: "Google Gemini",
@@ -270,7 +326,7 @@ export async function generateReactNativeUI(artifactsDir: string): Promise<Gener
     sourceUrl: metadata.finalUrl,
     generatedAt: new Date().toISOString(),
     durationMs,
-    usage: extractUsage(response.usageMetadata),
+    usage,
     summary: generation.summary,
     warnings: generation.warnings,
   };

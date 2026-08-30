@@ -8,6 +8,10 @@
     "generate": "tsx src/index.ts",
     "generate:ai": "tsx src/index.ts --ai",
     "build:expo": "tsx src/build-expo.ts",
+    "repair:expo": "tsx src/repair-expo.ts",
+    "link": "tsx src/link.ts",
+    "test:validate": "tsx src/ai/validateGeneratedCode.test.ts",
+    "test:browser": "tsx src/browser/testBrowserHealth.ts",
     "typecheck": "tsc -b",
     "typecheck:src": "tsc --noEmit -p src",
     "typecheck:artifacts": "tsc --noEmit -p artifacts"
