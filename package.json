@@ -6,24 +6,31 @@
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "generate": "tsx src/index.ts",
-    "typecheck": "tsc --noEmit"
+    "generate:ai": "tsx src/index.ts --ai",
+    "build:expo": "tsx src/build-expo.ts",
+    "typecheck": "tsc -b",
+    "typecheck:src": "tsc --noEmit -p src",
+    "typecheck:artifacts": "tsc --noEmit -p artifacts"
   },
   "keywords": [
     "expo",
     "playwright",
-    "claude",
+    "gemini",
     "web-to-expo"
   ],
   "license": "MIT",
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.39.0",
+    "@google/genai": "^1.0.0",
     "dotenv": "^16.4.7",
     "fs-extra": "^11.3.0"
   },
   "devDependencies": {
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^22.13.10",
+    "@types/react": "^19.0.10",
     "playwright": "^1.51.0",
+    "react": "^19.0.0",
+    "react-native": "^0.79.2",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2"
   }
